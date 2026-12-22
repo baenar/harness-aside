@@ -75,3 +75,41 @@ All code modifications must strictly adhere to the following principles:
 ### 5. Release Versioning
 * **Keep `gradle.properties` in sync with the release tag**: every release `vX.Y.Z` must have `version = X.Y.Z` in `gradle.properties`, committed *before* the tag is created. The release workflow takes the version from the tag, but local builds use the file, so a stale value makes them report the wrong version.
 * **Order of steps**: bump `gradle.properties` in a commit on `main`, then `git tag -a vX.Y.Z` on that commit and `git push origin vX.Y.Z`.
+
+---
+
+## 4. Planned Roadmap: Embedded MCP Server for PR Swarming
+
+A shared MCP server lets all registered CLI harnesses participate in coordinated PR reviews, with each agent analyzing its own `git worktree` and reporting structured findings into one place.
+
+* **No Docker by default for local swarming**: `git worktree` files reference absolute host repository paths, which break across container mounts and add extra friction on Windows/WSL2 (`\\wsl.localhost\`) while violating the Zero Bloat Policy. Run MCP embedded inside the plugin alongside `/status` on `HarnessStatusServer` (`127.0.0.1`, JDK `HttpServer`, zero extra dependencies, zero CPU at idle), reusing `HARNESS_ASIDE_IDE_PORT` and per-session `HARNESS_ASIDE_IDE_TOKEN` (already forwarded via `WSLENV`) to identify which tab/agent sent each call.
+
+### Implementation Order
+
+#### 1. Embedded MCP Endpoint & Core PR Swarm Contract (MVP)
+* **Streamable HTTP / JSON-RPC 2.0 (`/mcp`)**: Expose MCP on the existing `HarnessStatusServer`, rejecting unknown tokens just like `/status`.
+* **Core tools**:
+  * `get_pr_context()`: Shared source of truth (base/head ref, changed files, diff stat, optional PR description).
+  * `register_agent(role, scope, worktree_path)`: Registers each agent's role (e.g., `security`, `logic`, `perf`, `tests`) and worktree.
+  * `submit_finding(...)`: Enforces a strict schema — `severity` (`blocker | high | medium | low | nit`), `category` (`bug | security | perf | architecture | test | style`), repo-relative `file`, `lineStart`/`lineEnd`, `summary`, `evidence`, `suggestion`, and `confidence` (`0.0–1.0`). Compute a server-side `fingerprint` (e.g., file + range + category) to deduplicate overlapping findings across agents.
+  * `list_findings(filters)` / `get_report()`: Returns aggregated findings for synthesizer agents and IDE UI.
+  * `finish_review(summary)`: Marks the agent's review turn as complete (and can update its tab status).
+
+#### 2. Per-CLI MCP Wiring, Persistence & IDE Results View
+* **Automatic CLI configuration**: Mirror `installStatusHooks(project)` with `installMcpConfig(project)` (or launch-time flags in `launchCommand`) so each harness discovers the same MCP server with its own session token. Provide a minimal `stdio -> HTTP` bridge only if a CLI does not support HTTP MCP directly.
+* **State persistence**: Persist swarm state (lightweight JSON in `.idea/` or project cache) so findings survive IDE restarts.
+* **IDE findings UI**: Display findings sorted by severity and confirmation count, mapping worktree paths back to the main project for click-to-navigate (`file:line`). Support one-click actions: send finding to the active fixer session (reusing the `SendSelectionToHarnessAction` pattern), dismiss as false positive, and export to Markdown / `gh pr comment`.
+
+#### 3. Cross-Verification, Coordination & Worktree Lifecycle
+* **Cross-model verification**:
+  * `verify_finding(id, verdict, note)`: Allows a critic agent (potentially on a different CLI/model) to mark findings as `confirmed`, `false_positive`, or `duplicate_of`.
+  * `update_finding_status(id, status, commit)`: Tracks `open | fixed | dismissed` as fixer agents resolve issues.
+* **Swarm coordination**:
+  * `claim_scope(paths_or_globs)` / `release_scope`: Soft locks to prevent multiple agents from reviewing the same area while missing others.
+  * `post_note(topic, text)` / `read_notes(since)`: Lightweight blackboard for sharing context (e.g., generated files to skip, changed contracts).
+  * `get_swarm_status()`: Progress overview (active/finished agents, finding counts) so an orchestrator knows when to synthesize.
+* **Managed worktrees**: `create_worktree(name, ref)` / `cleanup_worktree(name)` under a single directory (e.g., `.harness-aside/worktrees/`), handling Linux/Windows/WSL/UNC paths and cleaning up cleanly on session end.
+
+#### 4. Optional / Future Extensions
+* **Read-only IDE intelligence tools**: Expose `get_diagnostics(file)` and `find_references(symbol)` through MCP to give CLI agents access to IntelliJ's semantic index.
+* **Optional remote/Docker backend**: Introduce a standalone containerized server only if cross-machine or CI-based PR swarming requires a shared remote store (or use Docker solely to sandbox untrusted agent execution, not the MCP server itself).
