@@ -36,6 +36,13 @@ intellijPlatform {
     }
 }
 
+tasks.processResources {
+    exclude(
+        "icons/manul-default-template.svg",
+        "icons/manul-working.svg",
+    )
+}
+
 tasks.register("deployToIde") {
     group = "intellij platform"
     description = "Installs the built plugin into the running JetBrains IDE (Windows) and restarts it."

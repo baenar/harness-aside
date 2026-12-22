@@ -24,7 +24,7 @@ object HarnessToolWindowUi {
         val manager = project.service<HarnessStatusManager>()
         manager.single.onStatusChanged(HarnessStatus.IDLE)
         if (!HarnessStatusManager.isMultiSession(project)) {
-            show(toolWindow, HarnessLauncherPanel { launchSingle(project, toolWindow, it) }, "Launcher")
+            show(toolWindow, HarnessLauncherPanel(project) { launchSingle(project, toolWindow, it) }, "Launcher")
             return
         }
         val panel = MultiSessionPanel(project, toolWindow)

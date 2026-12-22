@@ -2,7 +2,11 @@ package com.github.baenar.harnessaside.ui
 
 import com.github.baenar.harnessaside.claude.ClaudeHarness
 import com.github.baenar.harnessaside.core.Harness
+import com.github.baenar.harnessaside.core.HarnessAvailability
 import com.github.baenar.harnessaside.core.HarnessRegistry
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.project.Project
 import com.intellij.util.IconUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
@@ -25,8 +29,17 @@ import javax.swing.JPanel
 /**
  * Empty-state panel: shown in the tool window when no harness session is active, and in a multi-session tab
  * until a harness is picked. Lists the harnesses from [HarnessRegistry] and hands the picked one to [onLaunch].
+ * A harness whose CLI isn't installed is greyed out once [HarnessAvailability] says so; until then every card works.
  */
-class HarnessLauncherPanel(private val onLaunch: (Harness) -> Unit) : JBPanel<HarnessLauncherPanel>(BorderLayout()) {
+class HarnessLauncherPanel(
+    private val project: Project,
+    private val onLaunch: (Harness) -> Unit,
+) : JBPanel<HarnessLauncherPanel>(BorderLayout()) {
+
+    private var missing: Set<Harness> = emptySet()
+
+    /** Greys out one card. */
+    private val disablers = HashMap<Harness, () -> Unit>()
 
     init {
         border = JBUI.Borders.empty(16)
@@ -81,6 +94,17 @@ class HarnessLauncherPanel(private val onLaunch: (Harness) -> Unit) : JBPanel<Ha
         }
 
         add(scrollPane, BorderLayout.CENTER)
+
+        val app = ApplicationManager.getApplication()
+        app.executeOnPooledThread {
+            val missing = HarnessAvailability.missing(project.basePath, HarnessRegistry.registered)
+            app.invokeLater({ markMissing(missing) }, ModalityState.any(), project.disposed)
+        }
+    }
+
+    private fun markMissing(harnesses: Set<Harness>) {
+        missing = harnesses
+        harnesses.forEach { disablers[it]?.invoke() }
     }
 
     private fun createHarnessCard(harness: Harness): JPanel {
@@ -113,17 +137,16 @@ class HarnessLauncherPanel(private val onLaunch: (Harness) -> Unit) : JBPanel<Ha
         card.add(iconLabel, BorderLayout.WEST)
 
         // Details (Display Name & Executable)
+        val nameLabel = JBLabel(harness.displayName).apply {
+            font = JBFont.label().asBold()
+        }
+        val cmdLabel = JBLabel(harness.executable?.let { "Runs `$it`" } ?: "Plain shell").apply {
+            foreground = UIUtil.getContextHelpForeground()
+            font = JBFont.small()
+        }
         val textPanel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
-
-            val nameLabel = JBLabel(harness.displayName).apply {
-                font = JBFont.label().asBold()
-            }
-            val cmdLabel = JBLabel(harness.executable?.let { "Runs `$it`" } ?: "Plain shell").apply {
-                foreground = UIUtil.getContextHelpForeground()
-                font = JBFont.small()
-            }
 
             add(nameLabel)
             add(Box.createVerticalStrut(JBUI.scale(2)))
@@ -149,7 +172,7 @@ class HarnessLauncherPanel(private val onLaunch: (Harness) -> Unit) : JBPanel<Ha
             }
 
             override fun mouseEntered(e: MouseEvent) {
-                card.border = hoverBorder
+                if (harness !in missing) card.border = hoverBorder
             }
 
             override fun mouseExited(e: MouseEvent) {
@@ -157,8 +180,22 @@ class HarnessLauncherPanel(private val onLaunch: (Harness) -> Unit) : JBPanel<Ha
             }
         })
 
+        disablers[harness] = {
+            val hint = "`${harness.executable}` isn't installed, or isn't on the terminal's PATH"
+            for (part in listOf(iconLabel, nameLabel, cmdLabel, launchBtn)) {
+                part.isEnabled = false
+                part.toolTipText = hint
+            }
+            cmdLabel.text = "`${harness.executable}` not found"
+            card.toolTipText = hint
+            card.cursor = Cursor.getDefaultCursor()
+            card.border = defaultBorder
+        }
+
         return card
     }
 
-    private fun launchHarness(harness: Harness) = onLaunch(harness)
+    private fun launchHarness(harness: Harness) {
+        if (harness !in missing) onLaunch(harness)
+    }
 }
