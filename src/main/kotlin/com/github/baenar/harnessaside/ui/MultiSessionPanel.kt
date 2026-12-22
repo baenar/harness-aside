@@ -94,7 +94,7 @@ class MultiSessionPanel(private val project: Project, private val toolWindow: To
         return tab
     }
 
-    private fun launcher(tab: Tab) = HarnessLauncherPanel { harness ->
+    private fun launcher(tab: Tab) = HarnessLauncherPanel(project) { harness ->
         tab.saved.harness = harness.id
         tab.saved.session = UUID.randomUUID().toString()
         tab.card.repaint()
